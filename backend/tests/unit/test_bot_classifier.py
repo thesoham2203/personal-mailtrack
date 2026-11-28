@@ -53,7 +53,127 @@ def test_instant_open_classified_as_security_scanner():
         ip_address="1.2.3.4",
     )
     assert cls == "security_scanner_likely"
-    assert conf >= 0.80
+    assert conf == 0.90
+
+
+def test_graded_post_send_timing_windows():
+    sent = datetime.now(UTC)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+
+    # 2-5s window -> 0.80
+    cls_3s, conf_3s, reason_3s = EventClassifier.classify_open(
+        sent_at=sent,
+        occurred_at=sent + timedelta(seconds=3.2),
+        user_agent=ua,
+        ip_address="98.12.34.56",
+    )
+    assert cls_3s == "security_scanner_likely"
+    assert conf_3s == 0.80
+    assert "Rapid post-send open" in reason_3s
+
+    # 5-10s window -> 0.70
+    cls_8s, conf_8s, reason_8s = EventClassifier.classify_open(
+        sent_at=sent,
+        occurred_at=sent + timedelta(seconds=8.0),
+        user_agent=ua,
+        ip_address="98.12.34.56",
+    )
+    assert cls_8s == "security_scanner_likely"
+    assert conf_8s == 0.70
+    assert "Early post-send open" in reason_8s
+
+    # >10s -> human_likely
+    cls_15s, conf_15s, _ = EventClassifier.classify_open(
+        sent_at=sent,
+        occurred_at=sent + timedelta(seconds=15.0),
+        user_agent=ua,
+        ip_address="98.12.34.56",
+    )
+    assert cls_15s == "human_likely"
+    assert conf_15s >= 0.80
+
+
+def test_datacenter_ip_on_initial_open_classified_as_scanner():
+    now = datetime.now(UTC)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+
+    # AWS IP on first open -> security_scanner_likely
+    cls, conf, reason = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="54.80.12.34",
+        raw_open_count=0,
+    )
+    assert cls == "security_scanner_likely"
+    assert conf == 0.85
+    assert "Datacenter IP (AWS" in reason
+
+    # Hetzner IP on first open -> security_scanner_likely
+    cls_hz, _, reason_hz = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="95.216.10.5",
+        raw_open_count=0,
+    )
+    assert cls_hz == "security_scanner_likely"
+    assert "Datacenter IP (Hetzner" in reason_hz
+
+    # Subsequent open from datacenter IP (e.g. VPN) is not flagged by initial-open DC rule
+    cls_sub, _, _ = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="54.80.12.34",
+        raw_open_count=1,
+    )
+    assert cls_sub == "human_likely"
+
+
+def test_batch_open_pattern_classified_as_automation():
+    now = datetime.now(UTC)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+
+    cls, conf, reason = EventClassifier.classify_open(
+        sent_at=now - timedelta(hours=2),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="98.12.34.56",
+        recent_batch_recipient_count=2,
+    )
+    assert cls == "automation_likely"
+    assert conf == 0.78
+    assert "Batch open pattern" in reason
+
+
+def test_stealth_scanner_headers_detected():
+    now = datetime.now(UTC)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+
+    # Accept: */* and missing Accept-Language -> stealth scanner
+    cls, conf, reason = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="98.12.34.56",
+        accept_header="*/*",
+        accept_language=None,
+    )
+    assert cls == "security_scanner_likely"
+    assert conf == 0.82
+    assert "Stealth scanner headers" in reason
+
+    # Normal browser headers -> human_likely
+    cls_human, _, _ = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="98.12.34.56",
+        accept_header="image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        accept_language="en-US,en;q=0.9",
+    )
+    assert cls_human == "human_likely"
 
 
 def test_security_scanner_signatures():
@@ -146,4 +266,16 @@ def test_click_classified_as_automation_for_headless_crawler():
         ip_address="198.51.100.4",
     )
     assert cls == "automation_likely"
+
+
+def test_click_stealth_scanner_headers_detected():
+    cls, conf, reason = EventClassifier.classify_click(
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0",
+        ip_address="98.12.34.56",
+        accept_header="*/*",
+        accept_language=None,
+    )
+    assert cls == "security_scanner_likely"
+    assert conf == 0.82
+    assert "Stealth link scanner headers" in reason
 

@@ -22,12 +22,16 @@ async def track_open(token: str, request: Request, db: AsyncSession = Depends(ge
         ip_address = ip_address.split(",")[0].strip()
 
     user_agent = request.headers.get("user-agent")
+    accept_header = request.headers.get("accept")
+    accept_language = request.headers.get("accept-language")
 
     gif_bytes = await tracking_engine.process_open(
         token=token,
         ip_address=ip_address,
         user_agent=user_agent,
         session=db,
+        accept_header=accept_header,
+        accept_language=accept_language,
     )
     return Response(content=gif_bytes, media_type="image/gif", headers=PIXEL_HEADERS)
 
@@ -48,6 +52,8 @@ async def track_click(
         ip_address = ip_address.split(",")[0].strip()
 
     user_agent = request.headers.get("user-agent")
+    accept_header = request.headers.get("accept")
+    accept_language = request.headers.get("accept-language")
 
     destination_url = await tracking_engine.process_click(
         token=token,
@@ -55,6 +61,8 @@ async def track_click(
         ip_address=ip_address,
         user_agent=user_agent,
         session=db,
+        accept_header=accept_header,
+        accept_language=accept_language,
     )
 
     if not destination_url:

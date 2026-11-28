@@ -1,8 +1,8 @@
 """Ultra-lightweight tracking engine for pixel opens and link redirects."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -37,6 +37,8 @@ class TrackingEngine:
         ip_address: str | None,
         user_agent: str | None,
         session: AsyncSession,
+        accept_header: str | None = None,
+        accept_language: str | None = None,
     ) -> bytes:
         """
         Processes open tracking pixel request.
@@ -67,7 +69,22 @@ class TrackingEngine:
         prior_last_open = recipient.last_open_at
         prior_raw_count = recipient.raw_open_count
 
-        # Classify open using timing, IP, signatures, and burst detection
+        # Check for batch open pattern (distinct recipients opening within 30s)
+        batch_window_start = occurred_at - timedelta(seconds=30)
+        batch_stmt = (
+            select(func.count(func.distinct(OpenEvent.recipient_id)))
+            .join(EmailRecipient, OpenEvent.recipient_id == EmailRecipient.id)
+            .join(TrackedEmail, EmailRecipient.tracked_email_id == TrackedEmail.id)
+            .where(
+                TrackedEmail.user_id == email.user_id,
+                OpenEvent.recipient_id != recipient.id,
+                OpenEvent.occurred_at >= batch_window_start,
+            )
+        )
+        batch_res = await session.execute(batch_stmt)
+        recent_batch_recipient_count = batch_res.scalar() or 0
+
+        # Classify open using timing, IP, signatures, batching, headers, and burst detection
         classification, confidence, reason = EventClassifier.classify_open(
             sent_at=email.sent_at,
             occurred_at=occurred_at,
@@ -75,6 +92,9 @@ class TrackingEngine:
             ip_address=ip_address,
             last_open_at=prior_last_open,
             raw_open_count=prior_raw_count,
+            recent_batch_recipient_count=recent_batch_recipient_count,
+            accept_header=accept_header,
+            accept_language=accept_language,
         )
 
         # Record raw open event (PRD: never delete or skip raw events for forensic fidelity)
@@ -146,6 +166,8 @@ class TrackingEngine:
         ip_address: str | None,
         user_agent: str | None,
         session: AsyncSession,
+        accept_header: str | None = None,
+        accept_language: str | None = None,
     ) -> str | None:
         """
         Validates token and destination URL, logs click event, and returns safe redirect destination.
@@ -184,6 +206,8 @@ class TrackingEngine:
         classification, confidence, reason = EventClassifier.classify_click(
             user_agent=user_agent,
             ip_address=ip_address,
+            accept_header=accept_header,
+            accept_language=accept_language,
         )
 
         # Record click event
