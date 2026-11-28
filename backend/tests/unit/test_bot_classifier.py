@@ -1,8 +1,12 @@
 """Unit tests for bot and proxy event classifier."""
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from app.services.tracking.classifier import EventClassifier
+from app.services.tracking.ip_reputation import IPReputationResult, IPReputationService
 
 
 def test_google_image_proxy_classified_as_proxy():
@@ -278,4 +282,101 @@ def test_click_stealth_scanner_headers_detected():
     assert cls == "security_scanner_likely"
     assert conf == 0.82
     assert "Stealth link scanner headers" in reason
+
+
+def test_live_ip_reputation_in_classifier():
+    now = datetime.now(UTC)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+
+    # Security vendor ASN (e.g. Mimecast) -> always security_scanner_likely
+    sec_rep = IPReputationResult(
+        ip_address="91.220.42.10",
+        is_hosting=True,
+        is_security_vendor=True,
+        asn="AS35432",
+        org="Mimecast Services Limited",
+    )
+    cls_sec, conf_sec, reason_sec = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="91.220.42.10",
+        raw_open_count=1,
+        ip_reputation=sec_rep,
+    )
+    assert cls_sec == "security_scanner_likely"
+    assert conf_sec == 0.92
+    assert "Mimecast" in reason_sec
+
+    # Hosting ASN (e.g. DigitalOcean) on initial open -> security_scanner_likely
+    host_rep = IPReputationResult(
+        ip_address="104.248.10.20",
+        is_hosting=True,
+        is_security_vendor=False,
+        asn="AS14061",
+        org="DigitalOcean, LLC",
+    )
+    cls_host, conf_host, reason_host = EventClassifier.classify_open(
+        sent_at=now - timedelta(minutes=10),
+        occurred_at=now,
+        user_agent=ua,
+        ip_address="104.248.10.20",
+        raw_open_count=0,
+        ip_reputation=host_rep,
+    )
+    assert cls_host == "security_scanner_likely"
+    assert conf_host == 0.88
+    assert "Live ASN datacenter IP" in reason_host
+
+    # Click from security vendor ASN -> security_scanner_likely
+    cls_click, conf_click, _ = EventClassifier.classify_click(
+        user_agent=ua,
+        ip_address="91.220.42.10",
+        ip_reputation=sec_rep,
+    )
+    assert cls_click == "security_scanner_likely"
+    assert conf_click == 0.92
+
+
+@pytest.mark.asyncio
+async def test_ip_reputation_service_caching_and_fail_open():
+    svc = IPReputationService()
+
+    # Private IP should return None without any network call
+    assert await svc.lookup("127.0.0.1") is None
+    assert await svc.lookup("192.168.1.10") is None
+    assert await svc.lookup(None) is None
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "status": "success",
+        "isp": "DigitalOcean, LLC",
+        "org": "DigitalOcean, LLC",
+        "as": "AS14061 DigitalOcean, LLC",
+        "hosting": True,
+        "proxy": False,
+    }
+
+    mock_client = AsyncMock()
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.get.return_value = mock_resp
+
+    with patch("app.services.tracking.ip_reputation.httpx.AsyncClient", return_value=mock_client):
+        res1 = await svc.lookup("104.248.10.20")
+        res2 = await svc.lookup("104.248.10.20")
+
+    assert res1 is not None
+    assert res1.is_hosting is True
+    assert res1.org == "DigitalOcean, LLC"
+    assert res2 == res1
+    assert mock_client.get.await_count == 1  # Second call served from cache
+
+    # Network error should fail open and return None
+    mock_client_err = AsyncMock()
+    mock_client_err.__aenter__.return_value = mock_client_err
+    mock_client_err.get.side_effect = TimeoutError("timeout")
+
+    with patch("app.services.tracking.ip_reputation.httpx.AsyncClient", return_value=mock_client_err):
+        assert await svc.lookup("8.8.4.4") is None
 

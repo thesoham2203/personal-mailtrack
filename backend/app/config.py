@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     privacy_mode: bool = Field(default=True, alias="PRIVACY_MODE")
     event_retention_days: int = Field(default=90, alias="EVENT_RETENTION_DAYS")
     tracking_prepare_timeout_ms: int = Field(default=2500, alias="TRACKING_PREPARE_TIMEOUT_MS")
+    ip_reputation_enabled: bool = Field(default=True, alias="IP_REPUTATION_ENABLED")
+    ip_reputation_timeout_ms: int = Field(default=600, alias="IP_REPUTATION_TIMEOUT_MS")
     max_upload_mb: int = Field(default=25, alias="MAX_UPLOAD_MB")
 
     # Feature Flags

@@ -12,6 +12,7 @@ from app.security.tracking_tokens import token_manager
 from app.security.url_safety import normalize_url, validate_destination_url
 from app.services.events.bus import activity_bus
 from app.services.tracking.classifier import EventClassifier
+from app.services.tracking.ip_reputation import ip_reputation_service
 
 # 1x1 Transparent GIF binary payload
 TRANSPARENT_GIF_BYTES = (
@@ -84,6 +85,9 @@ class TrackingEngine:
         batch_res = await session.execute(batch_stmt)
         recent_batch_recipient_count = batch_res.scalar() or 0
 
+        # Live ASN / IP reputation lookup (cached, fail-open)
+        ip_reputation = await ip_reputation_service.lookup(ip_address)
+
         # Classify open using timing, IP, signatures, batching, headers, and burst detection
         classification, confidence, reason = EventClassifier.classify_open(
             sent_at=email.sent_at,
@@ -95,6 +99,7 @@ class TrackingEngine:
             recent_batch_recipient_count=recent_batch_recipient_count,
             accept_header=accept_header,
             accept_language=accept_language,
+            ip_reputation=ip_reputation,
         )
 
         # Record raw open event (PRD: never delete or skip raw events for forensic fidelity)
@@ -202,12 +207,16 @@ class TrackingEngine:
         link_res = await session.execute(link_stmt)
         matched_link = link_res.scalars().first()
 
+        # Live ASN / IP reputation lookup (cached, fail-open)
+        ip_reputation = await ip_reputation_service.lookup(ip_address)
+
         # Classify click request (detect automated link inspection crawlers and SafeLinks)
         classification, confidence, reason = EventClassifier.classify_click(
             user_agent=user_agent,
             ip_address=ip_address,
             accept_header=accept_header,
             accept_language=accept_language,
+            ip_reputation=ip_reputation,
         )
 
         # Record click event

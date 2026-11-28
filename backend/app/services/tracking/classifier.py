@@ -5,6 +5,8 @@ Complies with PRD Section 23: Bot/Prefetch Classification.
 from datetime import UTC, datetime
 import ipaddress
 
+from app.services.tracking.ip_reputation import IPReputationResult
+
 # Known image proxy user agent signatures
 IMAGE_PROXY_SIGNATURES = [
     "googleimageproxy",
@@ -172,6 +174,7 @@ class EventClassifier:
         recent_batch_recipient_count: int = 0,
         accept_header: str | None = None,
         accept_language: str | None = None,
+        ip_reputation: IPReputationResult | None = None,
     ) -> tuple[str, float, str]:
         """
         Evaluates open event characteristics across User-Agent, IP/network,
@@ -210,6 +213,10 @@ class EventClassifier:
         if _match_network(ip_address, MICROSOFT_SCANNER_NETWORKS):
             return "security_scanner_likely", 0.85, f"Microsoft Defender/Exchange scanner subnet ({ip_address})"
 
+        if ip_reputation and ip_reputation.is_security_vendor:
+            label = ip_reputation.org or ip_reputation.asn or ip_address
+            return "security_scanner_likely", 0.92, f"Security vendor ASN ({label})"
+
         # 3. Automation / Bot / Headless Scripts
         for sig in AUTOMATION_SIGNATURES:
             if sig in ua_lower:
@@ -230,7 +237,7 @@ class EventClassifier:
             if 5.0 <= delta_seconds <= 10.0:
                 return "security_scanner_likely", 0.70, f"Early post-send open ({delta_seconds:.1f}s after send)"
 
-        # 5. Datacenter IP Detection on initial open (AWS, Azure, GCP, OVH, Hetzner)
+        # 5. Datacenter IP Detection on initial open (static CIDRs + live ASN lookup)
         if raw_open_count == 0:
             dc_provider = _match_datacenter_ip(ip_address)
             if dc_provider:
@@ -238,6 +245,13 @@ class EventClassifier:
                     "security_scanner_likely",
                     0.85,
                     f"Datacenter IP ({dc_provider}: {ip_address}) on initial open",
+                )
+            if ip_reputation and ip_reputation.is_hosting:
+                label = ip_reputation.org or ip_reputation.asn or ip_address
+                return (
+                    "security_scanner_likely",
+                    0.88,
+                    f"Live ASN datacenter IP ({label}) on initial open",
                 )
 
         # 6. Batch open heuristic (multiple distinct recipients opening within seconds)
@@ -291,6 +305,7 @@ class EventClassifier:
         ip_address: str | None,
         accept_header: str | None = None,
         accept_language: str | None = None,
+        ip_reputation: IPReputationResult | None = None,
     ) -> tuple[str, float, str]:
         """
         Classifies link click requests.
@@ -307,6 +322,10 @@ class EventClassifier:
 
         if _match_network(ip_address, MICROSOFT_SCANNER_NETWORKS):
             return "security_scanner_likely", 0.85, f"Microsoft SafeLinks scanner subnet ({ip_address})"
+
+        if ip_reputation and ip_reputation.is_security_vendor:
+            label = ip_reputation.org or ip_reputation.asn or ip_address
+            return "security_scanner_likely", 0.92, f"Security vendor ASN ({label})"
 
         # 2. Explicit automated crawler/spider
         for sig in ["spider", "crawler", "headless", "phantomjs", "puppeteer", "playwright", "selenium"]:
